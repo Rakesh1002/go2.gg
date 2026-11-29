@@ -14,9 +14,9 @@
  *             on. At ~90 users a false block is far more expensive than a
  *             missed label.
  *
- * Only ONE combination blocks: a base64-wrapped redirector served from a free
- * hosting suffix — which is exactly the observed
- * `ofppt.eu.cc/app/wrap/<base64>` shape. Every standalone signal is "suspect".
+ * Two shapes block: a base64-wrapped redirector served from a free hosting
+ * suffix (the observed `ofppt.eu.cc/app/wrap/<base64>` shape), and the ring's
+ * own `redirection/wrap.php` payload on any host. Every other signal is "suspect".
  */
 
 export type HeuristicSeverity = "block" | "suspect";
@@ -123,24 +123,31 @@ function looksLikeRedirectorPayload(decoded: string): boolean {
   return hasQuery || hasScheme || hasScript;
 }
 
-/** True when any path segment or long query value base64-decodes to a redirector. */
-export function hasBase64Redirector(url: URL): boolean {
+/**
+ * Every decoded redirector payload in the path segments and query values. All
+ * of them, not the first, so a decoy redirector can't hide the kit behind it.
+ */
+function findBase64Redirectors(url: URL): string[] {
   const candidates: string[] = url.pathname.split("/").filter(Boolean);
   for (const value of url.searchParams.values()) candidates.push(value);
 
+  const found: string[] = [];
   for (const candidate of candidates) {
     const decoded = decodeBase64Loose(candidate);
     if (!decoded) continue;
-    if (looksLikeRedirectorPayload(decoded)) return true;
+    if (looksLikeRedirectorPayload(decoded)) found.push(decoded);
     // One extra level: the ring's payload was itself a path+query that could
     // carry another wrapped blob.
     for (const inner of decoded.split(/[/?&=]/)) {
       const innerDecoded = decodeBase64Loose(inner);
-      if (innerDecoded && looksLikeRedirectorPayload(innerDecoded)) return true;
+      if (innerDecoded && looksLikeRedirectorPayload(innerDecoded)) found.push(innerDecoded);
     }
   }
-  return false;
+  return found;
 }
+
+/** The 2026-08-23 ring's redirect script, as its base64 payloads decode. */
+const WRAP_KIT = /redirection\/wrap\.php/i;
 
 function freeHostingSuffix(host: string): string | null {
   const h = host.toLowerCase().replace(/^www\./, "");
@@ -187,17 +194,24 @@ export function detectDestinationHeuristics(rawUrl: string): HeuristicHit | null
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return null;
 
-  const redirector = hasBase64Redirector(url);
+  const payloads = findBase64Redirectors(url);
+  const redirector = payloads.length > 0;
   const freeHost = freeHostingSuffix(url.hostname);
 
-  // The only blocking combination. A base64-wrapped redirector served from a
-  // throwaway free host is the observed ofppt.eu.cc/app/wrap/<b64> shape and
-  // has essentially no legitimate analogue.
+  // A base64-wrapped redirector served from a throwaway free host is the
+  // observed ofppt.eu.cc/app/wrap/<b64> shape and has essentially no
+  // legitimate analogue.
   if (redirector && freeHost) {
     return {
       reason: `local:redirector_on_free_host:${freeHost}`,
       severity: "block",
     };
+  }
+
+  // The same ring's own kit, wherever it is hosted. Once free hosts blocked, it
+  // rotated onto paid .online domains and a bare IP, which only got the label.
+  if (payloads.some((p) => WRAP_KIT.test(p))) {
+    return { reason: "local:wrap_kit_redirector", severity: "block" };
   }
 
   if (redirector) {
