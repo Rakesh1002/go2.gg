@@ -14,11 +14,30 @@ test("the exact ring URL blocks — base64 redirector on a free host", () => {
   assert.match(hit.reason, /redirector_on_free_host/);
 });
 
-test("a base64 redirector on a normal host is suspect, not blocked", () => {
-  // Same payload, ordinary hostname. One signal alone must never block.
-  const hit = detectDestinationHeuristics(`https://example.com/app/wrap/${RING_B64}`);
+// Decodes to `go/redirect.php?u=https://shop.example/x`: a redirector, but not the ring's kit.
+const GENERIC_REDIRECTOR_B64 = "Z28vcmVkaXJlY3QucGhwP3U9aHR0cHM6Ly9zaG9wLmV4YW1wbGUveA==";
+
+test("a generic base64 redirector on a normal host is suspect, not blocked", () => {
+  const hit = detectDestinationHeuristics(`https://example.com/go/${GENERIC_REDIRECTOR_B64}`);
   assert.equal(hit?.severity, "suspect");
   assert.equal(hit?.reason, "local:base64_redirector");
+});
+
+test("the ring's wrap.php kit blocks on any host", () => {
+  // Seen live 2026-11-30: the ring rotated off free hosts onto paid domains and a bare IP.
+  for (const url of [
+    `https://www.spinzomedia.online/app/wrap/${RING_B64}`,
+    `http://springomedia.online/apps/wrap/${RING_B64}`,
+    `http://138.197.167.229/app/unsub/optdown.php/${RING_B64}`,
+    // A generic redirector placed first must not hide the kit behind it.
+    `https://x.online/app/${GENERIC_REDIRECTOR_B64}/${RING_B64}`,
+    // Nor may a generic wrapper around it.
+    `https://x.online/go/${btoa(`go/redirect.php?u=${RING_B64}`)}`,
+  ]) {
+    const hit = detectDestinationHeuristics(url);
+    assert.equal(hit?.severity, "block", `must block ${url}`);
+    assert.equal(hit?.reason, "local:wrap_kit_redirector");
+  }
 });
 
 test("a free host without a redirector is only suspect", () => {

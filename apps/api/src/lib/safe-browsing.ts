@@ -329,8 +329,8 @@ export async function checkDestinationThreat(
     });
   }
 
-  // Local spam-shape heuristics. Only the redirector-on-free-host combination
-  // blocks; everything else is a label that rides along on the verdict.
+  // Local spam-shape heuristics. Only a redirector on a free host and the
+  // ring's wrap.php kit block; everything else is a label that rides along.
   const local = detectDestinationHeuristics(url);
   if (local?.severity === "block") {
     await logEvent(
