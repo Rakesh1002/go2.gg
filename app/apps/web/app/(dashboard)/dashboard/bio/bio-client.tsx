@@ -38,6 +38,9 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
+import { useSubscription } from "@/contexts/subscription-context";
+import { useDomains } from "@/hooks/use-queries";
+import { getPlanCapabilities, getUpgradeMessage } from "@/lib/plan-capabilities";
 import {
   Plus,
   Trash2,
@@ -70,6 +73,7 @@ interface Gallery {
   themeConfig: Record<string, unknown> | null;
   socialLinks: Array<{ platform: string; url: string }>;
   isPublished: boolean;
+  isSensitive: boolean;
   viewCount: number;
   createdAt: string;
   items?: GalleryItem[];
@@ -126,6 +130,7 @@ type CreateGalleryFormData = z.infer<typeof createGallerySchema>;
 type CreateItemFormData = z.infer<typeof createItemSchema>;
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8787";
+const PLATFORM_DOMAIN = "go2.gg";
 
 export function BioClient() {
   const [galleries, setGalleries] = useState<Gallery[]>([]);
@@ -136,6 +141,11 @@ export function BioClient() {
   const [addItemDialogOpen, setAddItemDialogOpen] = useState(false);
   const [selectedItemType, setSelectedItemType] =
     useState<(typeof ITEM_TYPES)[number]["id"]>("link");
+  const { subscription } = useSubscription();
+  const { data: domains = [] } = useDomains();
+  const verifiedDomains = domains
+    .filter((d) => d.verificationStatus === "verified")
+    .map((d) => d.domain);
 
   const {
     register,
@@ -295,6 +305,32 @@ export function BioClient() {
     }
   }
 
+  async function updateGallery(
+    id: string,
+    patch: Partial<Pick<Gallery, "domain" | "isSensitive">>
+  ) {
+    try {
+      const response = await fetch(`${API_URL}/api/v1/galleries/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+        credentials: "include",
+      });
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.error?.message ?? "Failed to update bio page");
+      }
+
+      setGalleries((prev) => prev.map((g) => (g.id === id ? { ...g, ...result.data } : g)));
+      setSelectedGallery((prev) => (prev?.id === id ? { ...prev, ...result.data } : prev));
+      toast.success("Bio page updated");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to update bio page");
+    }
+  }
+
   async function addItem(data: CreateItemFormData) {
     if (!selectedGallery) return;
 
@@ -436,6 +472,12 @@ export function BioClient() {
     const itemType = ITEM_TYPES.find((t) => t.id === type);
     return itemType?.icon ?? Link2;
   }
+
+  const adultModeBlockedReason = !getPlanCapabilities(subscription.plan).canUseAdultBioPages
+    ? getUpgradeMessage("canUseAdultBioPages")
+    : !verifiedDomains.includes(selectedGallery?.domain ?? "")
+      ? "Move this page to a verified custom domain you own to turn on 18+ mode."
+      : null;
 
   if (loading) {
     return (
@@ -668,6 +710,52 @@ export function BioClient() {
                     <Switch
                       checked={selectedGallery.isPublished}
                       onCheckedChange={(checked) => togglePublish(selectedGallery.id, checked)}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <Label>Domain</Label>
+                      <p className="text-muted-foreground text-sm">
+                        Where this bio page is published.
+                      </p>
+                    </div>
+                    <Select
+                      value={selectedGallery.domain}
+                      onValueChange={(domain) => updateGallery(selectedGallery.id, { domain })}
+                    >
+                      <SelectTrigger className="w-[200px]">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {[
+                          ...new Set([PLATFORM_DOMAIN, selectedGallery.domain, ...verifiedDomains]),
+                        ].map((domain) => (
+                          <SelectItem key={domain} value={domain}>
+                            {domain}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <Label>18+ content</Label>
+                      <p className="text-muted-foreground text-sm">
+                        Visitors confirm they are 18 or older before seeing your links. Required for
+                        links to adult sites.
+                      </p>
+                      {adultModeBlockedReason && !selectedGallery.isSensitive && (
+                        <p className="mt-1 text-amber-600 text-sm dark:text-amber-500">
+                          {adultModeBlockedReason}
+                        </p>
+                      )}
+                    </div>
+                    <Switch
+                      checked={selectedGallery.isSensitive}
+                      disabled={!selectedGallery.isSensitive && adultModeBlockedReason !== null}
+                      onCheckedChange={(checked) =>
+                        updateGallery(selectedGallery.id, { isSensitive: checked })
+                      }
                     />
                   </div>
                   <div className="border-t pt-6">

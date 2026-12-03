@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Image from "next/image";
 import * as Icons from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import { openInExternalBrowser } from "@/lib/in-app-browser";
 import { cn } from "@/lib/utils";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8787";
@@ -31,6 +32,7 @@ interface GalleryData {
   themeConfig: Record<string, unknown> | null;
   socialLinks: Array<{ platform: string; url: string }>;
   customCss: string | null;
+  isSensitive: boolean;
   items: GalleryItem[];
 }
 
@@ -95,14 +97,41 @@ const SOCIAL_ICONS: Record<string, string> = {
   website: "Globe",
 };
 
+const AGE_CONFIRMED_KEY = "go2:age-confirmed";
+
+// React writes <style> contents raw during SSR, so a stored "</style>" would end the element.
+// "<\/" is the same text to CSS but can't close the tag, and media range queries like (width < 600px) still work.
+function escapeStyleText(css: string): string {
+  return css.replaceAll("</", "<\\/");
+}
+
 interface BioPageClientProps {
   gallery: GalleryData;
 }
 
 export function BioPageClient({ gallery }: BioPageClientProps) {
   const [clickedItems, setClickedItems] = useState<Set<string>>(new Set());
+  const [ageConfirmed, setAgeConfirmed] = useState(false);
 
   const theme = THEME_STYLES[gallery.theme] ?? THEME_STYLES.default;
+
+  useEffect(() => {
+    if (!gallery.isSensitive) return;
+    try {
+      setAgeConfirmed(localStorage.getItem(AGE_CONFIRMED_KEY) === "1");
+    } catch {
+      // Storage blocked: ask again on every visit.
+    }
+  }, [gallery.isSensitive]);
+
+  function confirmAge() {
+    setAgeConfirmed(true);
+    try {
+      localStorage.setItem(AGE_CONFIRMED_KEY, "1");
+    } catch {
+      // Storage blocked: the confirmation lasts for this page view only.
+    }
+  }
 
   async function trackClick(itemId: string) {
     if (clickedItems.has(itemId)) return;
@@ -112,6 +141,7 @@ export function BioPageClient({ gallery }: BioPageClientProps) {
     try {
       await fetch(`${API_URL}/api/v1/public/galleries/${gallery.id}/items/${itemId}/click`, {
         method: "POST",
+        keepalive: true,
       });
     } catch (error) {
       // Silent fail for tracking
@@ -124,9 +154,50 @@ export function BioPageClient({ gallery }: BioPageClientProps) {
     return icon ?? Icons.Link2;
   }
 
+  if (gallery.isSensitive && !ageConfirmed) {
+    return (
+      <div className={cn("flex min-h-screen items-center justify-center px-4", theme.background)}>
+        <div
+          className={cn(
+            "w-full max-w-sm space-y-4 rounded-2xl border p-6 text-center",
+            theme.card,
+            theme.border
+          )}
+        >
+          <h1 className={cn("font-bold text-xl", theme.text)}>18+ content</h1>
+          <p className={cn("text-sm opacity-80", theme.text)}>
+            This page is for adults only. Confirm you are 18 or older to continue.
+          </p>
+          <button
+            type="button"
+            onClick={confirmAge}
+            className={cn(
+              "w-full rounded-xl border p-3 font-medium transition-colors",
+              theme.card,
+              theme.cardHover,
+              theme.border,
+              theme.text
+            )}
+          >
+            I'm 18 or older
+          </button>
+          <a
+            href="https://www.google.com"
+            rel="noopener noreferrer"
+            className={cn("block text-sm opacity-70 hover:opacity-100", theme.text)}
+          >
+            Leave
+          </a>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className={cn("min-h-screen py-8 px-4", theme.background)}>
-      {gallery.customCss && <style dangerouslySetInnerHTML={{ __html: gallery.customCss }} />}
+      {gallery.customCss && (
+        <style dangerouslySetInnerHTML={{ __html: escapeStyleText(gallery.customCss) }} />
+      )}
 
       <div className="mx-auto max-w-md space-y-6">
         {/* Avatar & Bio */}
@@ -207,7 +278,10 @@ export function BioPageClient({ gallery }: BioPageClientProps) {
                   href={item.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  onClick={() => trackClick(item.id)}
+                  onClick={(e) => {
+                    trackClick(item.id);
+                    if (item.url && openInExternalBrowser(item.url)) e.preventDefault();
+                  }}
                   className={cn(
                     "flex items-center gap-3 rounded-xl border p-4 transition-all duration-200",
                     theme.card,

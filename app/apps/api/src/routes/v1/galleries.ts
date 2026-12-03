@@ -22,7 +22,24 @@ import { eq, and, desc, sql, asc } from "drizzle-orm";
 import * as schema from "@repo/db";
 import type { Env } from "../../bindings.js";
 import { apiKeyAuthMiddleware } from "../../middleware/auth.js";
-import { ok, created, noContent, notFound, forbidden, conflict } from "../../lib/response.js";
+import {
+  ok,
+  created,
+  noContent,
+  notFound,
+  forbidden,
+  conflict,
+  paymentRequired,
+} from "../../lib/response.js";
+import { getOrgUsage, checkBioPageLimit } from "../../lib/usage.js";
+import { getPlanCapabilities } from "../../lib/plan-capabilities.js";
+import {
+  type DomainAccess,
+  domainAccessDenied,
+  getDomainAccess,
+  platformDomain,
+} from "../../lib/domain-access.js";
+import { isAdultUrl } from "../../lib/adult-hosts.js";
 
 const galleries = new Hono<{ Bindings: Env }>();
 
@@ -63,6 +80,7 @@ const createGallerySchema = z.object({
   seoTitle: z.string().max(60).optional(),
   seoDescription: z.string().max(160).optional(),
   isPublished: z.boolean().optional(),
+  isSensitive: z.boolean().optional(),
 });
 
 const updateGallerySchema = createGallerySchema.partial();
@@ -110,7 +128,28 @@ protectedRoutes.post("/", zValidator("json", createGallerySchema), async (c) => 
   const input = c.req.valid("json");
   const db = drizzle(c.env.DB, { schema });
 
-  const domain = input.domain ?? c.env.DEFAULT_DOMAIN ?? "go2.gg";
+  const domain = input.domain ?? platformDomain(c.env);
+  const access = await getDomainAccess(db, c.env, user, domain);
+  if (!access) {
+    return forbidden(c, domainAccessDenied(domain));
+  }
+
+  const usage = await getOrgUsage(db, user.id, user.organizationId);
+  const limitCheck = checkBioPageLimit(usage);
+  if (!limitCheck.allowed) {
+    return paymentRequired(c, limitCheck.reason ?? "Bio page limit reached", {
+      limit: limitCheck.limit,
+      current: limitCheck.current,
+      upgradeUrl: "/dashboard/billing",
+    });
+  }
+
+  if (input.isSensitive) {
+    const denied = sensitiveDenied(usage.plan, access, c.env);
+    if (denied) return forbidden(c, denied);
+  } else if (hasAdultSocialLink(input.socialLinks)) {
+    return forbidden(c, ADULT_LINK_NEEDS_18_PLUS);
+  }
 
   // Check if slug is already in use
   const existing = await db
@@ -142,6 +181,7 @@ protectedRoutes.post("/", zValidator("json", createGallerySchema), async (c) => 
     seoTitle: input.seoTitle,
     seoDescription: input.seoDescription,
     isPublished: input.isPublished ?? false,
+    isSensitive: input.isSensitive ?? false,
     viewCount: 0,
     createdAt: now,
     updatedAt: now,
@@ -252,9 +292,44 @@ protectedRoutes.patch("/:id", zValidator("json", updateGallerySchema), async (c)
     return forbidden(c, "You don't have access to this gallery");
   }
 
+  const domain = input.domain || existing[0].domain;
+  const domainChanged = domain !== existing[0].domain;
+  const isSensitive = input.isSensitive ?? existing[0].isSensitive;
+
+  let access: DomainAccess | null = null;
+  if (domainChanged) {
+    access = await getDomainAccess(db, c.env, user, domain);
+    if (!access) return forbidden(c, domainAccessDenied(domain));
+  }
+
+  if (isSensitive && (domainChanged || !existing[0].isSensitive)) {
+    const { plan } = await getOrgUsage(db, user.id, user.organizationId);
+    const denied = sensitiveDenied(
+      plan,
+      access ?? (await getDomainAccess(db, c.env, user, domain)),
+      c.env
+    );
+    if (denied) return forbidden(c, denied);
+  }
+
+  if (!isSensitive) {
+    if (hasAdultSocialLink(input.socialLinks)) {
+      return forbidden(c, ADULT_LINK_NEEDS_18_PLUS);
+    }
+    if (existing[0].isSensitive) {
+      const items = await db
+        .select({ url: schema.galleryItems.url })
+        .from(schema.galleryItems)
+        .where(eq(schema.galleryItems.galleryId, galleryId));
+      const socialLinks = input.socialLinks ?? JSON.parse(existing[0].socialLinks ?? "[]");
+      if (hasAdultSocialLink(socialLinks) || items.some((i) => i.url && isAdultUrl(i.url))) {
+        return forbidden(c, "Remove links to adult sites before turning off 18+ mode");
+      }
+    }
+  }
+
   // Check slug uniqueness if changed
   if (input.slug && input.slug !== existing[0].slug) {
-    const domain = input.domain ?? existing[0].domain;
     const slugExists = await db
       .select({ id: schema.linkGalleries.id })
       .from(schema.linkGalleries)
@@ -281,6 +356,7 @@ protectedRoutes.patch("/:id", zValidator("json", updateGallerySchema), async (c)
     ...(input.seoTitle !== undefined && { seoTitle: input.seoTitle }),
     ...(input.seoDescription !== undefined && { seoDescription: input.seoDescription }),
     ...(input.isPublished !== undefined && { isPublished: input.isPublished }),
+    ...(input.isSensitive !== undefined && { isSensitive: input.isSensitive }),
     updatedAt: new Date().toISOString(),
   };
 
@@ -352,6 +428,10 @@ protectedRoutes.post("/:id/items", zValidator("json", createItemSchema), async (
     return forbidden(c, "You don't have access to this gallery");
   }
 
+  if (!gallery[0].isSensitive && input.url && isAdultUrl(input.url)) {
+    return forbidden(c, ADULT_LINK_NEEDS_18_PLUS);
+  }
+
   // Get max position
   const maxPositionResult = await db
     .select({ maxPos: sql<number>`COALESCE(MAX(position), -1)` })
@@ -392,6 +472,52 @@ protectedRoutes.post("/:id/items", zValidator("json", createItemSchema), async (
 });
 
 /**
+ * PATCH /galleries/:id/items/reorder
+ * Reorder gallery items. Registered before /:id/items/:itemId, which would otherwise match "reorder" as an item id.
+ */
+protectedRoutes.patch("/:id/items/reorder", zValidator("json", reorderItemsSchema), async (c) => {
+  const user = c.get("user");
+  const galleryId = c.req.param("id");
+  const { items } = c.req.valid("json");
+  const db = drizzle(c.env.DB, { schema });
+
+  // Verify gallery ownership
+  const gallery = await db
+    .select()
+    .from(schema.linkGalleries)
+    .where(eq(schema.linkGalleries.id, galleryId))
+    .limit(1);
+
+  if (!gallery[0]) {
+    return notFound(c, "Gallery not found");
+  }
+
+  if (gallery[0].userId !== user.id) {
+    return forbidden(c, "You don't have access to this gallery");
+  }
+
+  // Update positions
+  const now = new Date().toISOString();
+  for (const item of items) {
+    await db
+      .update(schema.galleryItems)
+      .set({ position: item.position, updatedAt: now })
+      .where(
+        and(eq(schema.galleryItems.id, item.id), eq(schema.galleryItems.galleryId, galleryId))
+      );
+  }
+
+  // Return updated items
+  const updatedItems = await db
+    .select()
+    .from(schema.galleryItems)
+    .where(eq(schema.galleryItems.galleryId, galleryId))
+    .orderBy(asc(schema.galleryItems.position));
+
+  return ok(c, updatedItems.map(formatGalleryItem));
+});
+
+/**
  * PATCH /galleries/:id/items/:itemId
  * Update gallery item
  */
@@ -415,6 +541,10 @@ protectedRoutes.patch("/:id/items/:itemId", zValidator("json", updateItemSchema)
 
   if (gallery[0].userId !== user.id) {
     return forbidden(c, "You don't have access to this gallery");
+  }
+
+  if (!gallery[0].isSensitive && input.url && isAdultUrl(input.url)) {
+    return forbidden(c, ADULT_LINK_NEEDS_18_PLUS);
   }
 
   // Verify item exists and belongs to gallery
@@ -490,52 +620,6 @@ protectedRoutes.delete("/:id/items/:itemId", async (c) => {
   await db.delete(schema.galleryItems).where(eq(schema.galleryItems.id, itemId));
 
   return noContent(c);
-});
-
-/**
- * PATCH /galleries/:id/items/reorder
- * Reorder gallery items
- */
-protectedRoutes.patch("/:id/items/reorder", zValidator("json", reorderItemsSchema), async (c) => {
-  const user = c.get("user");
-  const galleryId = c.req.param("id");
-  const { items } = c.req.valid("json");
-  const db = drizzle(c.env.DB, { schema });
-
-  // Verify gallery ownership
-  const gallery = await db
-    .select()
-    .from(schema.linkGalleries)
-    .where(eq(schema.linkGalleries.id, galleryId))
-    .limit(1);
-
-  if (!gallery[0]) {
-    return notFound(c, "Gallery not found");
-  }
-
-  if (gallery[0].userId !== user.id) {
-    return forbidden(c, "You don't have access to this gallery");
-  }
-
-  // Update positions
-  const now = new Date().toISOString();
-  for (const item of items) {
-    await db
-      .update(schema.galleryItems)
-      .set({ position: item.position, updatedAt: now })
-      .where(
-        and(eq(schema.galleryItems.id, item.id), eq(schema.galleryItems.galleryId, galleryId))
-      );
-  }
-
-  // Return updated items
-  const updatedItems = await db
-    .select()
-    .from(schema.galleryItems)
-    .where(eq(schema.galleryItems.galleryId, galleryId))
-    .orderBy(asc(schema.galleryItems.position));
-
-  return ok(c, updatedItems.map(formatGalleryItem));
 });
 
 // -----------------------------------------------------------------------------
@@ -644,6 +728,28 @@ galleries.route("/", protectedRoutes);
 // Helper Functions
 // -----------------------------------------------------------------------------
 
+const ADULT_LINK_NEEDS_18_PLUS =
+  "Links to adult sites need 18+ mode. Turn on 18+ content for this bio page (Pro plan, on your own verified custom domain).";
+
+function hasAdultSocialLink(socialLinks: Array<{ url: string }> | undefined) {
+  return socialLinks?.some((link) => isAdultUrl(link.url)) ?? false;
+}
+
+// Adult traffic stays off the shared platform domain, whose reputation every customer's links depend on.
+function sensitiveDenied(
+  plan: string,
+  access: DomainAccess | null,
+  env: { DEFAULT_DOMAIN?: string }
+): string | null {
+  if (!getPlanCapabilities(plan).canUseAdultBioPages) {
+    return "18+ bio pages require a Pro plan or higher";
+  }
+  if (access !== "verified") {
+    return `18+ bio pages must be on a verified custom domain you own, not ${platformDomain(env)}`;
+  }
+  return null;
+}
+
 function formatGallery(gallery: schema.LinkGallery) {
   return {
     id: gallery.id,
@@ -660,6 +766,7 @@ function formatGallery(gallery: schema.LinkGallery) {
     seoTitle: gallery.seoTitle,
     seoDescription: gallery.seoDescription,
     isPublished: gallery.isPublished,
+    isSensitive: gallery.isSensitive,
     viewCount: gallery.viewCount,
     createdAt: gallery.createdAt,
     updatedAt: gallery.updatedAt,

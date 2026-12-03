@@ -18,6 +18,7 @@ interface GalleryData {
   customCss: string | null;
   seoTitle: string | null;
   seoDescription: string | null;
+  isSensitive: boolean;
   viewCount: number;
   items: Array<{
     id: string;
@@ -87,6 +88,10 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
       description,
       images: gallery.avatarUrl ? [gallery.avatarUrl] : undefined,
     },
+    ...(gallery.isSensitive && {
+      robots: { index: false, follow: false },
+      other: { rating: "adult" },
+    }),
   };
 }
 

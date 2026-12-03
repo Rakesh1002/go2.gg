@@ -24,6 +24,8 @@ import * as schema from "@repo/db";
 import { nanoid } from "nanoid";
 import type { Env } from "../../bindings.js";
 import { apiKeyAuthMiddleware } from "../../middleware/auth.js";
+import { forbidden } from "../../lib/response.js";
+import { domainAccessDenied, getDomainAccess, platformDomain } from "../../lib/domain-access.js";
 import {
   fetchLinksFromProvider,
   getProviderInfo,
@@ -186,7 +188,10 @@ migrations.post("/start", async (c) => {
 
   const db = drizzle(c.env.DB, { schema });
   const migrationId = nanoid();
-  const defaultDomain = parsed.data.options?.defaultDomain ?? c.env.DEFAULT_DOMAIN ?? "go2.gg";
+  const defaultDomain = parsed.data.options?.defaultDomain ?? platformDomain(c.env);
+  if (!(await getDomainAccess(db, c.env, user, defaultDomain))) {
+    return forbidden(c, domainAccessDenied(defaultDomain));
+  }
 
   // Create migration record
   await db.insert(schema.migrations).values({

@@ -65,7 +65,7 @@ const comparisonFeatures = [
   { feature: "Custom slugs", free: "✓", pro: "✓", business: "✓" },
   { feature: "API access", free: "✓", pro: "✓", business: "✓" },
   { feature: "Team members", free: "1", pro: "1", business: "5" },
-  { feature: "Link-in-bio", free: "—", pro: "1", business: "10" },
+  { feature: "Link-in-bio", free: "1", pro: "3", business: "10" },
 ];
 
 export default function FreePage() {

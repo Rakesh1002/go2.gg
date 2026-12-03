@@ -75,6 +75,7 @@ publicGalleries.get("/:domain/:slug", async (c) => {
     customCss: g.customCss,
     seoTitle: g.seoTitle,
     seoDescription: g.seoDescription,
+    isSensitive: g.isSensitive,
     viewCount: g.viewCount,
     items: items.map((item) => ({
       id: item.id,

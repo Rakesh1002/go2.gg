@@ -32,6 +32,7 @@ import { generateSlug, isReservedSlug } from "../../lib/slug.js";
 import { generateSingleAISlug } from "../../lib/ai-slug.js";
 import { getOrgUsage, checkLinkLimit } from "../../lib/usage.js";
 import { dispatchWebhookEvent } from "../../lib/webhook-dispatcher.js";
+import { domainAccessDenied, getDomainAccess, platformDomain } from "../../lib/domain-access.js";
 
 const links = new Hono<{ Bindings: Env }>();
 
@@ -140,8 +141,10 @@ links.post("/", zValidator("json", createLinkSchema), async (c) => {
     });
   }
 
-  // Determine domain
-  const domain = input.domain ?? c.env.DEFAULT_DOMAIN ?? "go2.gg";
+  const domain = input.domain ?? platformDomain(c.env);
+  if (!(await getDomainAccess(db, c.env, user, domain))) {
+    return forbidden(c, domainAccessDenied(domain));
+  }
 
   // Generate or validate slug
   let slug: string;
@@ -445,6 +448,14 @@ links.patch("/:id", zValidator("json", updateLinkSchema), async (c) => {
 
   if (existing[0].userId !== user.id) {
     return forbidden(c, "You don't have access to this link");
+  }
+
+  if (
+    input.domain &&
+    input.domain !== existing[0].domain &&
+    !(await getDomainAccess(db, c.env, user, input.domain))
+  ) {
+    return forbidden(c, domainAccessDenied(input.domain));
   }
 
   // Check slug uniqueness if changed

@@ -19,6 +19,7 @@ import { apiKeyAuthMiddleware } from "../../middleware/auth.js";
 import { ok, created, noContent, badRequest, paymentRequired } from "../../lib/response.js";
 import { generateSlug, isReservedSlug } from "../../lib/slug.js";
 import { getOrgUsage, checkLinkLimit } from "../../lib/usage.js";
+import { domainAccessDenied, getDomainAccess, platformDomain } from "../../lib/domain-access.js";
 import {
   parseCSV,
   processImport,
@@ -126,14 +127,23 @@ bulk.post("/import", zValidator("query", importQuerySchema), async (c) => {
   }
 
   // Create links
-  const defaultDomain = c.env.DEFAULT_DOMAIN ?? "go2.gg";
+  const defaultDomain = platformDomain(c.env);
   const now = new Date().toISOString();
   const createdLinks: Array<{ id: string; shortUrl: string; destinationUrl: string }> = [];
   const creationErrors: Array<{ row: number; reason: string }> = [];
+  const writableDomains = new Map<string, boolean>();
 
   for (let i = 0; i < importResult.links.length; i++) {
     const link = importResult.links[i];
     const domain = link.domain || defaultDomain;
+
+    if (!writableDomains.has(domain)) {
+      writableDomains.set(domain, !!(await getDomainAccess(db, c.env, user, domain)));
+    }
+    if (!writableDomains.get(domain)) {
+      creationErrors.push({ row: i + 1, reason: domainAccessDenied(domain) });
+      continue;
+    }
 
     // Generate slug if not provided
     let slug = link.slug ?? generateSlug();

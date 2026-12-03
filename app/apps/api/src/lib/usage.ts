@@ -20,6 +20,7 @@ export interface OrgUsage {
   trackedClicksThisMonth: number;
   domains: number;
   teamMembers: number;
+  bioPages: number;
   plan: PlanId;
 }
 
@@ -92,6 +93,15 @@ export async function getOrgUsage(
         .from(schema.domains)
         .where(eq(schema.domains.userId, userId));
 
+  const bioPagesQuery = await db
+    .select({ count: sql<number>`count(*)` })
+    .from(schema.linkGalleries)
+    .where(
+      organizationId
+        ? eq(schema.linkGalleries.organizationId, organizationId)
+        : eq(schema.linkGalleries.userId, userId)
+    );
+
   // Query team members (organization only)
   let teamMembers = 1;
   if (organizationId) {
@@ -128,6 +138,7 @@ export async function getOrgUsage(
     trackedClicksThisMonth: Number(clicksQuery[0]?.clicks) || 0,
     domains: domainsQuery[0]?.count ?? 0,
     teamMembers,
+    bioPages: bioPagesQuery[0]?.count ?? 0,
     plan,
   };
 }
@@ -164,6 +175,22 @@ export function checkDomainLimit(usage: OrgUsage): UsageCheckResult {
       reason: `You've reached your limit of ${limits.domains} custom domains. Upgrade to add more.`,
       limit: limits.domains,
       current: usage.domains,
+      upgradeRequired: true,
+    };
+  }
+
+  return { allowed: true };
+}
+
+export function checkBioPageLimit(usage: OrgUsage): UsageCheckResult {
+  const limit = planLimits[usage.plan].bioPages;
+
+  if (usage.bioPages >= limit) {
+    return {
+      allowed: false,
+      reason: `You've reached your limit of ${limit} bio page${limit === 1 ? "" : "s"}. Upgrade to create more.`,
+      limit,
+      current: usage.bioPages,
       upgradeRequired: true,
     };
   }

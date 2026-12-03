@@ -1020,6 +1020,7 @@ export const linkGalleries = sqliteTable(
     seoTitle: text("seo_title"),
     seoDescription: text("seo_description"),
     isPublished: integer("is_published", { mode: "boolean" }).default(false),
+    isSensitive: integer("is_sensitive", { mode: "boolean" }).notNull().default(false),
     viewCount: integer("view_count").notNull().default(0),
     createdAt: text("created_at")
       .notNull()

@@ -238,6 +238,19 @@ domains.delete("/:id", async (c) => {
     );
   }
 
+  const galleriesWithDomain = await db
+    .select({ id: schema.linkGalleries.id })
+    .from(schema.linkGalleries)
+    .where(eq(schema.linkGalleries.domain, existing[0].domain))
+    .limit(1);
+
+  if (galleriesWithDomain.length > 0) {
+    return badRequest(
+      c,
+      "Cannot delete domain with existing bio pages. Please delete or move the bio pages first."
+    );
+  }
+
   await db.delete(schema.domains).where(eq(schema.domains.id, domainId));
 
   return noContent(c);

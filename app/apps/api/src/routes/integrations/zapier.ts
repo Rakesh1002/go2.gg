@@ -12,7 +12,8 @@ import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import type { Env } from "../../bindings.js";
-import { ok, unauthorized, badRequest } from "../../lib/response.js";
+import { ok, unauthorized, badRequest, forbidden } from "../../lib/response.js";
+import { domainAccessDenied, getDomainAccess, platformDomain } from "../../lib/domain-access.js";
 import { createD1Repositories } from "@repo/db/d1";
 import { drizzle } from "drizzle-orm/d1";
 import * as schema from "@repo/db";
@@ -226,7 +227,12 @@ zapier.post("/actions/create_link", zValidator("json", createLinkSchema), async 
 
   // Generate slug if not provided
   const slug = input.slug || generateSlug();
-  const domain = input.domain || c.env.DEFAULT_DOMAIN || "go2.gg";
+  const domain = input.domain || platformDomain(c.env);
+  const db = drizzle(c.env.DB, { schema });
+  const owner = { id: userId as string, organizationId: organizationId as string | null };
+  if (!(await getDomainAccess(db, c.env, owner, domain))) {
+    return forbidden(c, domainAccessDenied(domain));
+  }
 
   // Check if slug is available
   const existing = await repos.links.findByDomainAndSlug(domain, slug);
