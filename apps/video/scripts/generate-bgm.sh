@@ -9,7 +9,7 @@ OUTPUT_DIR="$SCRIPT_DIR/../public/launch"
 mkdir -p "$OUTPUT_DIR"
 
 # Get API key
-AUDIOPOD_API_KEY="${AUDIOPOD_AI_API_KEY:-ap_vCi4UvDD4MrPSdezkke4LmI3pgBG7VhDZfh7Kb58cBU}"
+AUDIOPOD_API_KEY="${AUDIOPOD_AI_API_KEY:?Set AUDIOPOD_AI_API_KEY first}"
 
 echo "🎵 Generating background music with AudioPod AI..."
 

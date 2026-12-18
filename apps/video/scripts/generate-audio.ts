@@ -11,9 +11,8 @@
 import * as fs from "fs";
 import * as path from "path";
 
-// API Keys from environment or hardcoded for this project
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "AIzaSyXXXXXXXXXXXXXXX"; // Replace with actual key
-const AUDIOPOD_API_KEY = process.env.AUDIOPOD_AI_API_KEY || "ap_vCi4UvDD4MrPSdezkke4LmI3pgBG7VhDZfh7Kb58cBU";
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY ?? "";
+const AUDIOPOD_API_KEY = process.env.AUDIOPOD_AI_API_KEY ?? "";
 
 const OUTPUT_DIR = path.join(__dirname, "../public/launch");
 
@@ -201,6 +200,11 @@ async function generateBackgroundMusic(): Promise<void> {
 }
 
 async function main() {
+	if (!GEMINI_API_KEY || !AUDIOPOD_API_KEY) {
+		console.error("Set GEMINI_API_KEY and AUDIOPOD_AI_API_KEY first.");
+		process.exit(1);
+	}
+
 	// Ensure output directory exists
 	if (!fs.existsSync(OUTPUT_DIR)) {
 		fs.mkdirSync(OUTPUT_DIR, { recursive: true });
