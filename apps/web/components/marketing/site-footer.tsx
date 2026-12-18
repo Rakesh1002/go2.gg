@@ -301,6 +301,14 @@ export function SiteFooter() {
             >
               DPA
             </Link>
+            <a
+              href="https://audiopod.ai/?utm_source=go2&utm_medium=referral&utm_campaign=portfolio"
+              target="_blank"
+              rel="noopener"
+              className="transition-colors hover:text-[var(--marketing-text)]"
+            >
+              From the team behind AudioPod
+            </a>
             <div className="flex items-center gap-2">
               <span className="relative flex h-2 w-2">
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-75" />
